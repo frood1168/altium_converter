@@ -120,7 +120,7 @@ def cmd_drc(a) -> int:
     args = [str(kicad_env.kicad_cli()), "pcb", "drc", "--format", "json", "--severity-all", "-o", a.output]
     if a.refill:
         args.append("--refill-zones")
-    return subprocess.call(args + [a.board])
+    return subprocess.call(args + [a.board], env=kicad_env.kicad_environ())
 
 
 def cmd_drc_compare(a) -> int:

@@ -43,6 +43,16 @@ def kicad_cli() -> Path:
     return kicad_bin() / f"kicad-cli{EXE}"
 
 
+# `uv run` (0.11 on Windows) exports PYTHONHOME = its own CPython 3.12; KiCad's Python 3.11 obeys it, loads the
+# 3.12 stdlib and dies on "SRE module mismatch" before running a line. Never hand our interpreter's settings over.
+FOREIGN_PYTHON_VARS = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "__PYVENV_LAUNCHER__", "VIRTUAL_ENV")
+
+
+def kicad_environ() -> dict[str, str]:
+    """os.environ without the variables that point a Python at this environment."""
+    return {k: v for k, v in os.environ.items() if k.upper() not in FOREIGN_PYTHON_VARS}
+
+
 def run_side(script: str, *args, timeout: float | None = None) -> int:
     """Run kicad_side/<script> under KiCad's Python, streaming its output.
 
@@ -52,7 +62,7 @@ def run_side(script: str, *args, timeout: float | None = None) -> int:
     """
     cmd = [str(kicad_python()), str(KICAD_SIDE / script), *map(str, args)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            cwd=Path.home().anchor or None)
+                            cwd=Path.home().anchor or None, env=kicad_environ())
     timed_out = threading.Event()
 
     def kill():
