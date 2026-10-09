@@ -233,6 +233,11 @@ def altium_block(block, counts, plan):
     if head == "(zone" and uuid in plan["empty"]:
         counts["empty netless zones dropped"] += 1
         return []
+    if head == "(zone" and _is_keepout(block) and not any("not_allowed)" in f for f in fields):
+        # A rule area that forbids nothing (kicad-cli's keepins, and one 17.4 board's 337 mm2 BOTTOM area with 272 mm2
+        # of copper in the source's own film): Altium imports every rule area as an all-objects keepout.
+        counts["unrestricted rule areas dropped"] += 1
+        return []
     if head == "(zone":
         lowered = [f"\t\t(min_thickness {ALTIUM_MIN_THICKNESS_MM:g})" if l.startswith("\t\t(min_thickness ") else l
                    for l in block]
@@ -246,6 +251,13 @@ def altium_block(block, counts, plan):
             if arcs:
                 counts["outline arcs written as points"] += arcs
                 counts["zones with outline arcs"] += 1
+        else:
+            # Keepouts too: Altium drops an arc-only outline, and Allegro writes route keepouts round high-speed
+            # vias as one 360-degree arc (one 17.4 board: 232; the films void the planes inside them).
+            lowered, arcs = linearize_outline_arcs(lowered)
+            if arcs:
+                counts["keepout outline arcs written as points"] += arcs
+                counts["keepouts with outline arcs"] += 1
         return lowered
     if head == "(arc":
         pts = {}

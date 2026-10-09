@@ -320,9 +320,27 @@ def test_zoned_gr_poly_full_circle_becomes_a_polygon():
     assert len(_pts(out)) > 16 and _area(_pts(out)) == pytest.approx(math.pi, abs=kt.ARC_SAGITTA_MM * 2 * math.pi)
 
 
-def test_keepout_zone_is_left_alone():
-    block = [f"{T}(zone", f'{T}{T}(layer "F.Cu")', f'{T}{T}(uuid "k")', f"{T}{T}(connect_pads", f"{T}{T})",
-             f"{T}{T}(keepout", f"{T}{T}{T}(tracks not_allowed)", f"{T}{T})",
-             f"{T}{T}(polygon", f"{T}{T}{T}(pts", f"{T}{T}{T}{T}(arc", f"{T}{T}{T}{T}{T}(start 1 0)",
-             f"{T}{T}{T}{T}{T}(mid -1 0)", f"{T}{T}{T}{T}{T}(end 1 0)", f"{T}{T}{T}{T})", f"{T}{T}{T})", f"{T}{T})", f"{T})"]
-    assert kt.altium_block(list(block), collections.Counter(), NO_PLAN) == block
+def test_keepout_zone_keeps_its_settings_but_loses_outline_arcs():
+    # Allegro route keepout round a via: one 360-degree arc. Altium would drop it (no (xy) points).
+    head = [f"{T}(zone", f'{T}{T}(layer "F.Cu")', f'{T}{T}(uuid "k")', f"{T}{T}(connect_pads", f"{T}{T})",
+            f"{T}{T}(keepout", f"{T}{T}{T}(tracks not_allowed)", f"{T}{T})"]
+    block = head + [f"{T}{T}(polygon", f"{T}{T}{T}(pts", f"{T}{T}{T}{T}(arc", f"{T}{T}{T}{T}{T}(start 1 0)",
+                    f"{T}{T}{T}{T}{T}(mid -1 0)", f"{T}{T}{T}{T}{T}(end 1 0)", f"{T}{T}{T}{T})", f"{T}{T}{T})",
+                    f"{T}{T})", f"{T})"]
+    counts = collections.Counter()
+    out = kt.altium_block(list(block), counts, NO_PLAN)
+    assert out[:len(head)] == head                      # connect_pads and the keepout flags untouched
+    assert counts["keepouts with outline arcs"] == 1 and counts["zone pad connections made solid"] == 0
+    assert not any(l.strip().startswith("(arc") for l in out)
+    assert len(_pts(out)) > 16 and _area(_pts(out)) == pytest.approx(math.pi, abs=kt.ARC_SAGITTA_MM * 2 * math.pi)
+
+
+def test_rule_area_that_forbids_nothing_is_dropped():
+    block = [f"{T}(zone", f'{T}{T}(layer "B.Cu")', f'{T}{T}(uuid "u")',
+             f"{T}{T}(keepout", f"{T}{T}{T}(tracks allowed)", f"{T}{T}{T}(copperpour allowed)", f"{T}{T})",
+             f"{T}{T}(polygon", f"{T}{T}{T}(pts", f"{T}{T}{T}{T}(xy 0 0) (xy 1 0) (xy 1 1)", f"{T}{T}{T})", f"{T}{T})", f"{T})"]
+    counts = collections.Counter()
+    assert kt.altium_block(list(block), counts, NO_PLAN) == []
+    assert counts["unrestricted rule areas dropped"] == 1
+    fence = [l.replace("(tracks allowed)", "(tracks not_allowed)") for l in block]
+    assert kt.altium_block(list(fence), collections.Counter(), NO_PLAN) == fence
