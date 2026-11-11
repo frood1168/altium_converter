@@ -9,6 +9,9 @@ See README.md for the pipeline and the fix table. Durable notes about the *work*
   `kicad_text` by putting the package directory on `sys.path` — keep `kicad_text` free of package
   imports and third-party deps.
 - Everything else runs in the uv env (Python 3.12, shapely, numpy). Never import `pcbnew` there.
+- `pairs_apply.py` alone imports `altium_monkey` (the `apply` extra, path source `../altium_monkey`), and
+  only inside its functions; `emit.py` stays text in, text out. The monkey must write `Classes6` back
+  (fork `main` ≥ `1732b02`) — `apply` refuses otherwise, and `verify` re-reads the saved board.
 
 ## Rules learned the hard way
 
@@ -38,3 +41,5 @@ See README.md for the pipeline and the fix table. Durable notes about the *work*
 
 `uv run python -m pytest` — `kicad_text` transforms on synthetic s-expressions, and the constraint
 statistics/diff-pair detection on a synthetic model. Real boards stay in `assets/Test/` (ignored).
+`tests/test_pairs_apply.py` writes into monkey's own `m2_emmc` example and skips without a capable
+monkey: `uv run --extra test --with-editable ..\altium_monkey-<branch> python -m pytest`.

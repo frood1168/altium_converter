@@ -1,22 +1,27 @@
-"""Observed constraints -> `altium_drc` master TOML + `altium_netclass` TOML.
+"""Observed constraints -> `altium_drc` master TOML, `altium_netclass` TOML, and a diff-pair plan.
 
-Pure text in, text out: no `altium_drc` / `altium_netclass` import, so this package stays
-standalone. The two files are the siblings' own formats (`[[rule]]` + `[rule.values]`;
-`[class.NAME] members`), written the way their writers write them, and the tests parse the
-result back with `tomllib` and, when the siblings are checked out beside this repo, with
-`altium_drc`'s own scope parser.
+Pure text in, text out: no `altium_drc` / `altium_netclass` / `altium_monkey` import, so this
+module stays standalone. The first two files are the siblings' own formats (`[[rule]]` +
+`[rule.values]`; `[class.NAME] members`), written the way their writers write them, and the
+tests parse the result back with `tomllib` and, when the siblings are checked out beside this
+repo, with `altium_drc`'s own scope parser.
 
-What is emitted, and why it is shaped this way
-----------------------------------------------
-Altium's net classes are the only scope handle the sibling tools can create, so every
-per-net rule hangs off one. A differential pair is routed to a *different* width/gap on each
-layer (impedance follows the stackup), so the class key is the exact observed geometry:
+Differential pairs
+------------------
+Pairs are driven the way Altium drives them: a **pair object** per measured pair, **DP
+classes**, and one ``DiffPairsRouting`` rule per class scoped
+``InDifferentialPairClass('<class>')`` -- what the PCB panel and the Differential Pairs Editor
+navigate by. A ``DiffPairsRouting`` rule holds a width *and* a gap for every layer
+(``TOPLAYER_/MIDLAYERn_/BOTTOMLAYER_`` keys), so one rule covers a pair's whole route, and
+Altium checks pair-net width against it rather than against a Width rule. Neither sibling
+tool can create pair objects, so the plan goes to its own file (`diffpairs_toml`) and
+`altium-converter pairs` writes it into a board (`pairs_apply`).
 
-    NC_DP_<layer>_W<width mil>_G<gap mil>   <- the pairs observed with that width and gap there
-
-and its rules are scoped ``InNetClass('<class>') And OnLayer('<layer>')``. A pair that uses
-one geometry on L3 and another on L5 is a member of two classes, and each rule only reaches
-its own layer, so a rule never speaks for copper it was not measured on.
+Classes are by function, from the pair name (`DP_CLASS_PATTERNS`). A class rule carries the
+geometry of its largest family of pairs that agree layer by layer; pairs routed to another
+geometry (VCU118: PCIe lanes at 7.2/4.8 mil among FMC lanes at 6.0/9.0) also join an exception
+class ``<class>_2`` whose rule comes first. (Replaces the per-layer ``NC_DP_<layer>_W_G`` net
+classes scoped ``InNetClass() And OnLayer()``, from before pair objects could be written.)
 
 Everything is an *estimate of what the router was held to* (the report's "rule est."), so
 each emitted rule says where its numbers came from. Review before merging.
@@ -38,6 +43,23 @@ DEFAULT_TOL = 0.02
 # Style / layer evidence below this is noise (a handful of vias is not a via rule).
 MIN_VIA_COUNT = 10
 MIN_SAMPLES = 20
+# DP classes by function, from the pair name: (class, regex), first match wins. Clocks first, so
+# `GBTCLK0_M2C` is a clock and not a receive lane; FMC `_M2C`/`_C2M` lanes are RX/TX.
+DP_CLASS_PATTERNS: list[tuple[str, str]] = [
+    ("DP_CLOCKS", r"CLK|CLOCK|^OSC$|^OUT\d|^FOUT|^REF_DIV"),
+    ("DP_SYSREF_SYNC", r"SYSREF|SYNC"),
+    ("DP_SERDES_RX", r"(^|[_\-])RX|M\dC(_|$)"),
+    ("DP_SERDES_TX", r"(^|[_\-])TX|C\dM(_|$)"),
+    ("DP_FMC_LA", r"(^|_)LA\d"),
+    ("DP_FMC_HA", r"(^|_)H[AB]\d"),
+    ("DP_MEMORY", r"(^|_)(DQS|QK|DK|CK)\d*$"),
+    ("DP_ETHERNET", r"ENET|ETH|SGMII|MDI"),
+    ("DP_USB", r"USB"),
+    ("DP_SENSE", r"SNS|SENSE|SYSMON|^DX$"),
+]
+DP_OTHER = "DP_OTHER"
+# The rules' max uncoupled length: Altium's default (the source carries no constraint for it).
+MAX_UNCOUPLED_MIL = 500.0
 
 
 @dataclass
@@ -54,12 +76,45 @@ class Rule:
 
 
 @dataclass
+class DiffPair:
+    name: str
+    positive: str
+    negative: str
+    geometry: dict[str, tuple[float, float, float]] = field(default_factory=dict)  # layer -> (W mm, G mm, coupled mm)
+    uncoupled_mm: float = 0.0
+
+
+@dataclass
+class DiffPairRule:
+    name: str
+    scope: str
+    priority: int
+    comment: str
+    layers: dict[str, dict[str, str]]       # 'TOPLAYER' -> {minimum_width, ..., maximum_gap}, mil strings
+    minimum_limit: str
+    maximum_limit: str
+    preferred_gap: str
+    max_uncoupled_length: str = f"{MAX_UNCOUPLED_MIL:g}mil"
+
+
+@dataclass
+class DiffPairPlan:
+    layers: dict[str, str] = field(default_factory=dict)              # source copper layer -> key prefix
+    pairs: list[DiffPair] = field(default_factory=list)
+    classes: dict[str, list[str]] = field(default_factory=dict)       # DP class -> pair names
+    rules: list[DiffPairRule] = field(default_factory=list)           # priority order
+    skipped: list[dict] = field(default_factory=list)                 # pairs with no object, and why
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Emission:
     rules: list[Rule] = field(default_factory=list)
     classes: dict[str, list[str]] = field(default_factory=dict)  # class name -> nets
     notes: list[str] = field(default_factory=list)               # what was not emitted, and why
     nets: list[str] = field(default_factory=list)                # every net on the board, if known
     components: list[str] = field(default_factory=list)
+    diffpairs: DiffPairPlan = field(default_factory=DiffPairPlan)
 
 
 # --------------------------------------------------------------------------- #
@@ -68,11 +123,6 @@ class Emission:
 def mil_str(mm: float) -> str:
     """`'5.906mil'` -- the unit and precision `altium_drc` writes (`format_length`: `.4g` mil)."""
     return f"{mm / MIL:.4g}mil"
-
-
-def _tag(mm: float) -> str:
-    """A class-name fragment for a length: 0.1041 mm -> '4p1' (mil, one decimal, no dot)."""
-    return f"{mm / MIL:.1f}".rstrip("0").rstrip(".").replace(".", "p")
 
 
 def _safe(name: str) -> str:
@@ -153,43 +203,175 @@ def _width_rules(c: dict, rules: list[Rule], notes: list[str], names: dict[str, 
         notes.append("no single-ended width data: Width rules not emitted")
 
 
-def _diff_pair_classes(c: dict, tol: float, min_coupled: float):
-    """(layer, width, gap) -> sorted nets, from per-pair per-layer coupled geometry."""
-    groups: dict[tuple[str, float, float], dict] = {}
+def dp_layer_prefix(index: int, count: int) -> str:
+    """Copper layer `index` (0 = top, stack order) -> its `DiffPairsRouting` key prefix.
+
+    The per-layer keys are named after Altium's legacy layers -- `TOPLAYER`, `MIDLAYERn` (layer n+1),
+    `BOTTOMLAYER` -- and an import of a KiCad board puts `In<n>.Cu` on MidLayer n (`check-layers`)."""
+    if index == 0:
+        return "TOPLAYER"
+    if index == count - 1:
+        return "BOTTOMLAYER"
+    return f"MIDLAYER{index}"
+
+
+def pair_name(p: dict) -> str:
+    """The pair object's name: the nets' shared stem, Altium's own style (`USBSVC-D_P` -> `USBSVC-D`,
+    `CLK_P1` -> `CLK_1`). From the constraints' `pair` pattern, else the P net minus its marker."""
+    if p.get("pair"):
+        return p["pair"].replace("{P,N}", "").strip("_-") or p["p"]
+    return re.sub(r"[_\-]?[Pp+]$", "", p["p"]) or p["p"]
+
+
+def _majority(items) -> tuple[float, float] | None:
+    """The (width, gap) carrying the most coupled length; ties go to the smaller geometry."""
+    weight: dict[tuple[float, float], float] = {}
+    for w, g, coupled in items:
+        weight[(w, g)] = weight.get((w, g), 0.0) + coupled
+    return max(weight, key=lambda k: (weight[k], -k[0], -k[1])) if weight else None
+
+
+def _geometry_families(members: list[DiffPair]) -> list[dict]:
+    """Pairs -> families that agree on (width, gap) wherever they share a layer; heaviest first.
+
+    A pair is a partial map layer -> geometry, and two pairs on different layers do not contradict each
+    other -- but nor are they evidence of one family. So pairs join by signature, heaviest first, only a
+    family already using one of their layers at their geometry (the one sharing most); then families that
+    never meet on a layer fold into the heaviest one they do not contradict. Without that order a
+    single-layer PCIe lane joined the FMC family and the PCIe lanes on its other layers split off: on
+    VCU118 the RX lanes now come out as FMC/QSFP (6.0/9.0 mil) and PCIe (7.2/4.8)."""
+    def weight(ps):
+        return sum(v[2] for p in ps for v in p.geometry.values())
+
+    def fits(f, geo):
+        return all(f["geo"].get(layer, v) == v for layer, v in geo.items())
+
+    def merge(f, geo, ps, w):
+        f["geo"].update(geo)
+        f["pairs"] += ps
+        f["weight"] += w
+
+    sigs: dict[tuple, list[DiffPair]] = {}
+    for p in members:
+        sigs.setdefault(tuple(sorted((layer, v[:2]) for layer, v in p.geometry.items())), []).append(p)
+    families: list[dict] = []
+    for sig, ps in sorted(sigs.items(), key=lambda kv: (-weight(kv[1]), kv[0])):
+        own = dict(sig)
+        near = [f for f in families if fits(f, own) and any(layer in f["geo"] for layer in own)]
+        if near:
+            merge(max(near, key=lambda f: (sum(layer in f["geo"] for layer in own), f["weight"])), own, ps, weight(ps))
+        else:
+            families.append({"geo": own, "pairs": list(ps), "weight": weight(ps)})
+    folded: list[dict] = []
+    for f in sorted(families, key=lambda f: -f["weight"]):
+        g = next((g for g in folded if fits(g, f["geo"])), None)
+        if g is None:
+            folded.append(f)
+        else:
+            merge(g, f["geo"], f["pairs"], f["weight"])
+    return sorted(folded, key=lambda f: -f["weight"])
+
+
+def _describe(geo: dict[str, tuple[float, float]], prefix: dict[str, str]) -> str:
+    """`TOP,BOTTOM 5.5/8.5; MID2,MID19 2.8/8` -- W/G mil, layers sharing a geometry together."""
+    by: dict[tuple[float, float], list[str]] = {}
+    for layer in prefix:
+        if layer in geo:
+            by.setdefault(geo[layer], []).append(prefix[layer].replace("LAYER", ""))
+    return "; ".join(f"{','.join(ls)} {w / MIL:.1f}/{g / MIL:.1f}" for (w, g), ls in by.items())
+
+
+def _dp_rule(cls: str, geo: dict[str, tuple[float, float]], members: list[DiffPair], prefix: dict[str, str],
+             tol: float, lead: str) -> DiffPairRule:
+    layers, weight = {}, {}
+    for layer in prefix:                                   # stack order
+        if layer not in geo:
+            continue
+        w, g = geo[layer]
+        layers[prefix[layer]] = {
+            "minimum_width": mil_str(w * (1 - tol)), "preferred_width": mil_str(w), "maximum_width": mil_str(w * (1 + tol)),
+            "minimum_gap": mil_str(g * (1 - tol)), "preferred_gap": mil_str(g), "maximum_gap": mil_str(g * (1 + tol))}
+    for p in members:
+        for layer, (_, _, coupled) in p.geometry.items():
+            gap = geo[layer][1]
+            weight[gap] = weight.get(gap, 0.0) + coupled
+    gaps = [g for _, g in geo.values()]
+    return DiffPairRule(
+        name=f"DiffPairsRouting_{cls}", scope=f"InDifferentialPairClass('{cls}')", priority=0,
+        comment=f"{lead}; W/G mil: {_describe(geo, prefix)}; +/-{tol:.0%} of the measured value",
+        layers=layers, minimum_limit=mil_str(min(gaps) * (1 - tol)), maximum_limit=mil_str(max(gaps) * (1 + tol)),
+        preferred_gap=mil_str(max(weight, key=lambda g: (weight[g], -g))))
+
+
+def diff_pair_plan(c: dict, *, tol: float = DEFAULT_TOL, min_coupled: float = MIN_COUPLED_MM,
+                   patterns: list[tuple[str, str]] | None = None) -> DiffPairPlan:
+    """Pair objects, DP classes and one `DiffPairsRouting` rule per class, from measured pair geometry.
+
+    A pair's geometry on a layer counts when it ran coupled there for >= `min_coupled` mm. A class's
+    members are split into geometry families (`_geometry_families`); its rule carries the heaviest
+    family's geometry, and the board's most-used one on layers that family never uses. Each other
+    family is also an exception class `<class>_<k>` whose rule -- the class's with the family's
+    geometry over it -- comes first. Pairs never coupled anywhere get no object (`skipped`): there is
+    no geometry for a rule."""
+    order = list(c.get("layers", []))
+    prefix = {layer: dp_layer_prefix(i, len(order)) for i, layer in enumerate(order)}
+    pats = [(n, re.compile(rx)) for n, rx in (DP_CLASS_PATTERNS if patterns is None else patterns)]
+    plan = DiffPairPlan(layers=prefix)
+    function: dict[str, str] = {}
     for p in c.get("diffpairs", {}).get("pairs", []):
-        for layer, g in p.get("layers", {}).items():
-            w, gap = g.get("width_mm"), g.get("gap_mm")
-            if not w or not gap or (g.get("coupled_mm") or 0.0) < min_coupled:
-                continue
-            e = groups.setdefault((layer, round(w, 4), round(gap, 4)), {"nets": set(), "coupled": 0.0, "pairs": 0})
-            e["nets"].update((p["p"], p["n"]))
-            e["coupled"] += g["coupled_mm"]
-            e["pairs"] += 1
-    return groups
+        name = pair_name(p)
+        geo = {layer: (round(g["width_mm"], 4), round(g["gap_mm"], 4), g["coupled_mm"])
+               for layer, g in p.get("layers", {}).items()
+               if g.get("width_mm") and g.get("gap_mm") and (g.get("coupled_mm") or 0.0) >= min_coupled}
+        if not geo:
+            plan.skipped.append({"name": name, "positive": p["p"], "negative": p["n"],
+                                 "reason": f"never coupled >= {min_coupled:g} mm on a layer: no geometry for a rule"})
+            continue
+        unknown = sorted(set(geo) - set(prefix))
+        if unknown:
+            raise ValueError(f"pair {name}: layer(s) {unknown} are not among the constraints' copper layers")
+        taken = {q.name for q in plan.pairs}
+        if name in taken:
+            k = 2
+            while f"{name}_{k}" in taken:
+                k += 1
+            plan.notes.append(f"two pairs reduce to the name {name!r}: {p['p']}/{p['n']} named {name}_{k!s}")
+            name = f"{name}_{k}"
+        unc = sum(max(0.0, (g.get("length_mm") or 0.0) - (g.get("coupled_mm") or 0.0)) for g in p["layers"].values())
+        plan.pairs.append(DiffPair(name, p["p"], p["n"], geo, round(unc, 2)))
+        function[name] = next((n for n, rx in pats if rx.search(name)), DP_OTHER)
+    if not plan.pairs:
+        plan.notes.append("no differential pairs with a measured coupled run: no pair objects, DP classes or "
+                          "DiffPairsRouting rules")
+        return plan
 
-
-def _diff_pair_rules(c: dict, em: Emission, tol: float, min_coupled: float, names: dict[str, str]) -> None:
-    groups = _diff_pair_classes(c, tol, min_coupled)
-    if not groups:
-        em.notes.append("no differential pairs with a measured coupled run: DiffPairsRouting / pair Width "
-                        "rules and classes not emitted")
-        return
-    order = {l: i for i, l in enumerate(c.get("layers", []))}
-    for (layer, w, gap), e in sorted(groups.items(), key=lambda kv: (order.get(kv[0][0], 99), -kv[1]["coupled"])):
-        cls = f"NC_DP_{_safe(layer)}_W{_tag(w)}_G{_tag(gap)}"
-        em.classes[cls] = sorted(e["nets"])
-        scope = f"InNetClass('{cls}') And {_on(layer, names)}"
-        why = (f"{e['pairs']} pair(s), {e['coupled']:.0f} mm coupled on {layer}: width {w:g} mm, gap {gap:g} mm; "
-               f"min/max are +/-{tol:.0%} of the observed value")
-        em.rules.append(Rule(
-            "Width", f"Width_{cls[3:]}", scope, "All",
-            {"minimum_width": mil_str(w * (1 - tol)), "preferred_width": mil_str(w),
-             "maximum_width": mil_str(w * (1 + tol))}, comment=why, layer=layer))
-        em.rules.append(Rule(
-            "DiffPairsRouting", f"DiffPairsRouting_{cls[3:]}", scope, "All",
-            {"minimum_limit": mil_str(gap * (1 - tol)), "maximum_limit": mil_str(gap * (1 + tol)),
-             "preferred_gap": mil_str(gap), "impedance_profile_driven": "false"},
-            comment=why, layer=layer))
+    board = {layer: _majority(p.geometry[layer] for p in plan.pairs if layer in p.geometry) for layer in order}
+    board = {layer: v for layer, v in board.items() if v}
+    first, rest = [], []
+    for cls in [n for n, _ in pats] + [DP_OTHER]:
+        members = [p for p in plan.pairs if function[p.name] == cls]
+        if not members or cls in plan.classes:
+            continue
+        families = _geometry_families(members)
+        main, others = families[0], families[1:]
+        geo = {**board, **main["geo"]}
+        plan.classes[cls] = [p.name for p in members]
+        for k, g in enumerate(others, 2):
+            sub = f"{cls}_{k}"
+            plan.classes[sub] = [p.name for p in members if p in g["pairs"]]
+            first.append(_dp_rule(sub, {**geo, **g["geo"]}, g["pairs"], prefix, tol,
+                                  f"{len(g['pairs'])} pair(s) of {cls} routed to other geometry"))
+        rest.append(_dp_rule(cls, geo, main["pairs"], prefix, tol,
+                             f"{len(members)} pairs by name" + (f", {len(main['pairs'])} at this geometry" if others else "")))
+    plan.rules = first + rest
+    for i, r in enumerate(plan.rules, 1):
+        r.priority = i
+    long_ = [p for p in plan.pairs if p.uncoupled_mm > MAX_UNCOUPLED_MIL * MIL]
+    if long_:
+        plan.notes.append(f"{len(long_)} pair(s) measured with more than the rules' {MAX_UNCOUPLED_MIL:g} mil max "
+                          "uncoupled length (Altium's default; the P net's length off the coupled run): "
+                          + ", ".join(f"{p.name} {p.uncoupled_mm / MIL:.0f} mil" for p in long_))
+    return plan
 
 
 def _clearance_rules(c: dict, em: Emission) -> None:
@@ -261,8 +443,8 @@ def _plane_rules(c: dict, em: Emission) -> None:
 
 
 def build(c: dict, *, tol: float = DEFAULT_TOL, min_coupled: float = MIN_COUPLED_MM,
-          layer_names: list[str] | None = None) -> Emission:
-    """`constraints.json` dict -> rules, net classes, notes. Priority 1 is Altium's top.
+          layer_names: list[str] | None = None, dp_patterns: list[tuple[str, str]] | None = None) -> Emission:
+    """`constraints.json` dict -> rules, net classes, the diff-pair plan, notes. Priority 1 is Altium's top.
 
     `layer_names`: the target board's copper layer names in stack order. `constraints.json` carries
     the *source's* names (`03_SIG1`), but an Altium import renames them (KiCad's `In2.Cu`), and
@@ -277,9 +459,10 @@ def build(c: dict, *, tol: float = DEFAULT_TOL, min_coupled: float = MIN_COUPLED
     if not names:
         em.notes.append("OnLayer scopes use the SOURCE layer names; pass the target board's (`--layers-from`) "
                         "or they will match nothing in Altium")
-    # Emit order is priority order within a kind: pair rules (most specific scope) before the
-    # per-layer and catch-all Width rules, and Clearance_BGA before the generic Clearance.
-    _diff_pair_rules(c, em, tol, min_coupled, names)
+    # Emit order is priority order within a kind: per-layer Width rules before the catch-all, and
+    # Clearance_BGA before the generic Clearance. Pair rules live in the diff-pair plan, not here.
+    em.diffpairs = diff_pair_plan(c, tol=tol, min_coupled=min_coupled, patterns=dp_patterns)
+    em.notes += em.diffpairs.notes
     _width_rules(c, em.rules, em.notes, names)
     _clearance_rules(c, em)
     _via_rule(c, em)
@@ -288,7 +471,22 @@ def build(c: dict, *, tol: float = DEFAULT_TOL, min_coupled: float = MIN_COUPLED
     for r in em.rules:
         per_kind[r.kind] = per_kind.get(r.kind, 0) + 1
         r.priority = per_kind[r.kind]
+    _clearance_vs_pair_gaps(em)
     return em
+
+
+def _clearance_vs_pair_gaps(em: Emission) -> None:
+    """Altium checks the gap inside a pair with Clearance (the DiffPairsRouting gaps steer the router
+    only), so a generic clearance wider than a pair's measured gap flags that pair."""
+    gen = next((r for r in em.rules if r.kind == "Clearance" and r.scope1 == r.scope2 == "All"), None)
+    if gen is None or not em.diffpairs.pairs:
+        return
+    clr = float(gen.values["gap"].removesuffix("mil")) * MIL
+    tight = [p.name for p in em.diffpairs.pairs if min(g for _, g, _ in p.geometry.values()) < clr]
+    if tight:
+        em.notes.append(f"the generic Clearance ({gen.values['gap']}) is wider than the measured gap of "
+                        f"{len(tight)} pair(s) ({', '.join(tight[:8])}{', ...' if len(tight) > 8 else ''}): "
+                        "Altium checks a pair's gap with Clearance, so DRC will flag them")
 
 
 # --------------------------------------------------------------------------- #
@@ -299,7 +497,8 @@ def master_toml(em: Emission, source: str, extracted: str) -> str:
     L = ["# Master PCB design-rule set",
          "# Derived from OBSERVED copper by `altium-converter rules` -- not read from a rule set.",
          "# Every number is an estimate of what the router was held to. Review before merging.",
-         "# Pair rules are scoped to the NC_DP_* net classes in the sibling netclass file: apply that first.",
+         "# Differential pairs (pair objects, DP classes, DiffPairsRouting rules) are in the sibling",
+         "# .diffpairs.toml, applied by `altium-converter pairs`: this file has no pair rules.",
          "", "[meta]", f"source_board = {_q(source)}", f"extracted = {_q(extracted)}",
          f"rule_count = {len(em.rules)}", 'tool = "altium-converter rules"', ""]
     if em.nets:
@@ -335,7 +534,7 @@ def master_toml(em: Emission, source: str, extracted: str) -> str:
 def netclass_toml(em: Emission, source: str) -> str:
     """The `altium_netclass` format; a `[board]` roster lets `diff` tell a deleted net from an unknown one."""
     L = ["# altium-netclass -- editable net class (NC_) lists.",
-         "# Generated by `altium-converter rules` from observed differential-pair geometry.",
+         "# Generated by `altium-converter rules`.",
          "# Net names carry Altium's overbar encoding; backslashes are literal. Keep them.", "",
          "schema = 1", f"source = {_lit(source)}", ""]
     for name in sorted(em.classes):
@@ -348,6 +547,78 @@ def netclass_toml(em: Emission, source: str) -> str:
     text = "\n".join(L)
     tomllib.loads(text)
     return text
+
+
+_DP_METRICS = ("minimum_width", "preferred_width", "maximum_width", "minimum_gap", "preferred_gap", "maximum_gap")
+_DP_CLASS_SCOPE = re.compile(r"^InDifferentialPairClass\('([^']+)'\)$")
+
+
+def diffpairs_toml(plan: DiffPairPlan, source: str) -> str:
+    """The diff-pair plan as an editable file: `altium-converter pairs` applies exactly what it says.
+
+    `[[class]] members` is the membership (edit it to regroup); `[[pair]] measured` and the rule
+    comments are for the reader. Lengths are mil strings, the unit Altium writes."""
+    L = ["# altium-converter -- differential pairs for Altium: pair objects, DP classes, one DiffPairsRouting",
+         "# rule per class. Derived from OBSERVED pair geometry by `altium-converter rules`; review, then:",
+         "#   altium-converter pairs <imported.PcbDoc> <this file> <out.PcbDoc>",
+         "# A rule holds a width and gap per layer (min/max = the band around the measurement). Classes are by",
+         "# function, from the names; <class>_2.. hold members routed to another geometry, and their rules",
+         "# come first. Altium checks a pair's gap with Clearance: these gaps steer the router.", "",
+         "schema = 1", f"source = {_lit(source)}", 'tool = "altium-converter rules"', "",
+         "# source copper layer -> DiffPairsRouting key prefix (stack order)", "[layers]"]
+    L += [f"{_q(layer)} = {_q(pre)}" for layer, pre in plan.layers.items()]
+    for name, members in plan.classes.items():
+        L += ["", "[[class]]", f"name = {_q(name)}", "members = [" + ", ".join(_lit(m) for m in members) + "]"]
+    for r in plan.rules:
+        L += ["", "[[rule]]", f"name = {_q(r.name)}", f"priority = {r.priority}", f"scope = {_q(r.scope)}",
+              f"comment = {_q(r.comment)}", f"minimum_limit = {_q(r.minimum_limit)}",
+              f"maximum_limit = {_q(r.maximum_limit)}", f"preferred_gap = {_q(r.preferred_gap)}",
+              f"max_uncoupled_length = {_q(r.max_uncoupled_length)}"]
+        for pre, m in r.layers.items():
+            L += [f"[rule.layers.{pre}]"] + [f"{k} = {_q(m[k])}" for k in _DP_METRICS]
+    prefix = plan.layers
+    for p in plan.pairs:
+        measured = "; ".join(f"{prefix[layer].replace('LAYER', '')} {w / MIL:.1f}/{g / MIL:.1f} mil x {c:.0f} mm"
+                             for layer in prefix if layer in p.geometry for w, g, c in [p.geometry[layer]])
+        L += ["", "[[pair]]", f"name = {_lit(p.name)}", f"positive = {_lit(p.positive)}",
+              f"negative = {_lit(p.negative)}", f"measured = {_q(measured)}", f"uncoupled_mm = {p.uncoupled_mm}"]
+    for s in plan.skipped:
+        L += ["", "[[skipped]]", f"name = {_lit(s['name'])}", f"positive = {_lit(s['positive'])}",
+              f"negative = {_lit(s['negative'])}", f"reason = {_q(s['reason'])}"]
+    text = "\n".join(L) + "\n"
+    read_diffpairs_toml(text)  # a writer that emits what it cannot read is worse than one that fails
+    return text
+
+
+def read_diffpairs_toml(text: str) -> DiffPairPlan:
+    """The file `diffpairs_toml` writes (possibly hand-edited) -> a plan, checked for consistency."""
+    d = tomllib.loads(text)
+    if d.get("schema") != 1:
+        raise ValueError(f"diff-pair file schema {d.get('schema')!r}, expected 1")
+    plan = DiffPairPlan(layers=dict(d.get("layers", {})))
+    plan.pairs = [DiffPair(p["name"], p["positive"], p["negative"], uncoupled_mm=p.get("uncoupled_mm", 0.0))
+                  for p in d.get("pair", [])]
+    plan.classes = {k["name"]: list(k["members"]) for k in d.get("class", [])}
+    plan.skipped = [dict(s) for s in d.get("skipped", [])]
+    for r in d.get("rule", []):
+        layers = {pre: {k: str(m[k]) for k in _DP_METRICS} for pre, m in r.get("layers", {}).items()}
+        plan.rules.append(DiffPairRule(r["name"], r["scope"], int(r["priority"]), r.get("comment", ""), layers,
+                                       r["minimum_limit"], r["maximum_limit"], r["preferred_gap"],
+                                       r.get("max_uncoupled_length", f"{MAX_UNCOUPLED_MIL:g}mil")))
+    names = [p.name for p in plan.pairs]
+    problems = [f"pair {n!r} is listed twice" for n in sorted({n for n in names if names.count(n) > 1})]
+    problems += [f"class {c!r} lists {m!r}, which is not a [[pair]]"
+                 for c, ms in plan.classes.items() for m in ms if m not in set(names)]
+    prefixes = set(plan.layers.values())
+    for r in plan.rules:
+        m = _DP_CLASS_SCOPE.match(r.scope)
+        if m and m[1] not in plan.classes:
+            problems.append(f"rule {r.name!r} is scoped to class {m[1]!r}, which is not a [[class]]")
+        problems += [f"rule {r.name!r}: layer key {pre!r} is not in [layers]" for pre in r.layers if pre not in prefixes]
+    if problems:
+        raise ValueError("diff-pair file: " + "; ".join(problems))
+    plan.rules.sort(key=lambda r: r.priority)
+    return plan
 
 
 def notes_text(em: Emission) -> str:

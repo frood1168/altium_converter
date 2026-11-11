@@ -4,7 +4,8 @@ Subcommands:
     convert       Allegro .brd / other kicad-cli import / .kicad_pcb -> KiCad 10 + Altium-ready KiCad copies.
     dump          Board -> neutral geometry model (.board.json.gz) for analysis.
     constraints   Model (or board) -> observed constraints (.constraints.json + .md).
-    rules         constraints.json -> altium_drc master TOML + altium_netclass TOML.
+    rules         constraints.json -> altium_drc master TOML + diff-pair plan (+ altium_netclass TOML).
+    pairs         Diff-pair plan -> pair objects, DP classes and DiffPairsRouting rules in a PcbDoc.
     check-layers  Which Altium layer each KiCad layer's tracks landed on in an imported PcbDoc.
     drc           Run kicad-cli DRC (optionally re-pouring zones) to JSON.
     drc-compare   Unconnected items per net: reference DRC JSON vs candidate.
@@ -79,25 +80,95 @@ def cmd_rules(a) -> int:
 
         names = verify.pcbdoc_copper_layer_names(a.layers_from, len(c["layers"]))
         print("target layers: " + ", ".join(f"{s}->{t}" for s, t in zip(c["layers"], names)))
-    em = emit.build(c, tol=a.tol, min_coupled=a.min_coupled, layer_names=names)
+    patterns = None
+    if a.dp_class:
+        patterns = [tuple(s.split("=", 1)) for s in a.dp_class] + emit.DP_CLASS_PATTERNS
+        bad = [s for s in a.dp_class if "=" not in s]
+        if bad:
+            sys.exit(f"--dp-class wants NAME=REGEX: {bad}")
+    em = emit.build(c, tol=a.tol, min_coupled=a.min_coupled, layer_names=names, dp_patterns=patterns)
     stem = src.name.removesuffix(".json").removesuffix(".constraints")
     out_dir = Path(a.out_dir or src.parent)
     out_dir.mkdir(parents=True, exist_ok=True)
     board = Path(str(c.get("source") or stem)).name
     rules_path = out_dir / f"{stem}.rules.toml"
+    pairs_path = out_dir / f"{stem}.diffpairs.toml"
     nets_path = out_dir / f"{stem}.netclass.toml"
     rules_path.write_text(emit.master_toml(em, board, datetime.date.today().isoformat()), encoding="utf-8")
-    nets_path.write_text(emit.netclass_toml(em, board), encoding="utf-8")
+    pairs_path.write_text(emit.diffpairs_toml(em.diffpairs, board), encoding="utf-8")
     kinds: dict[str, int] = {}
     for r in em.rules:
         kinds[r.kind] = kinds.get(r.kind, 0) + 1
+    dp = em.diffpairs
     print(f"{len(em.rules)} rules ({', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))}), "
           f"{len(em.classes)} net classes")
+    print(f"{len(dp.pairs)} pair objects ({len(dp.skipped)} pairs never coupled get none), {len(dp.classes)} DP classes, "
+          f"{len(dp.rules)} DiffPairsRouting rules:")
+    for r in dp.rules:
+        cls = r.scope.split("'")[1] if "'" in r.scope else r.scope
+        print(f"  {r.priority:2}  {cls:24} {len(dp.classes.get(cls, [])):4} pairs  {r.comment.split('; W/G mil: ')[-1]}")
     print(f"wrote {rules_path}")
-    print(f"wrote {nets_path}")
+    print(f"wrote {pairs_path}")
+    if em.classes:
+        nets_path.write_text(emit.netclass_toml(em, board), encoding="utf-8")
+        print(f"wrote {nets_path}")
     if em.notes:
         print("not carried over:")
         print(emit.notes_text(em))
+    return 0
+
+
+def cmd_pairs(a) -> int:
+    from . import emit, pairs_apply
+
+    if Path(a.out).resolve() == Path(a.board).resolve():
+        sys.exit("refusing to write over the input board: give another output path")
+    plan = emit.read_diffpairs_toml(Path(a.diffpairs).read_text(encoding="utf-8"))
+    try:
+        from altium_monkey import AltiumPcbDoc
+    except ImportError:
+        sys.exit("`pairs` needs altium_monkey: uv run --extra apply altium-converter pairs ...")
+    try:
+        from . import verify
+
+        names = verify.pcbdoc_copper_layer_names(a.board, len(plan.layers))
+        print("layers: " + ", ".join(f"{s} -> {p} ({t})" for (s, p), t in zip(plan.layers.items(), names)))
+    except Exception as e:                    # olefile absent, or an unusual stack: the mapping is still by order
+        print(f"layers: not listed ({e}); keys follow stack order")
+    doc = AltiumPcbDoc.from_file(a.board)
+    before = dict(getattr(doc, "_raw_streams", {}) or {})
+    try:
+        rep = pairs_apply.apply(doc, plan)
+    except (RuntimeError, ValueError) as e:
+        sys.exit(f"pairs: nothing written: {e}")
+    print(f"{rep['pairs']} pair objects; DP classes {rep['classes']}")
+    for prio, name, scope in rep["rules"]:
+        print(f"  {prio:2}  {name:40} {scope}")
+    if rep["removed_classes"]:
+        print(f"removed {len(rep['removed_classes'])} NC_DP_* net classes and {len(rep['removed_rules'])} rules "
+              f"scoped by them: {', '.join(n for _, n in rep['removed_rules'])}")
+    if rep["smallest_gap_mil"] is not None:
+        print(f"smallest pair gap {rep['smallest_gap_mil']:g} mil; All|All Clearance: "
+              + (", ".join(f"{n} {g:g} mil" for n, g in rep["generic_clearances"]) or "none")
+              + " (scoped Clearance rules not judged)")
+    if rep["wider_clearances"]:
+        print(f"WARNING generic Clearance rules wider than the smallest pair gap ({rep['smallest_gap_mil']:g} mil); "
+              "Altium checks a pair's gap with Clearance, so DRC will flag pairs:")
+        for w in rep["wider_clearances"]:
+            print(f"  {w}")
+    doc.save(a.out)
+    problems = pairs_apply.verify(a.out, plan)
+    after = dict(getattr(AltiumPcbDoc.from_file(a.out), "_raw_streams", {}) or {})
+    if before and after:
+        changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        print("streams changed:", ", ".join("/".join(k) if isinstance(k, tuple) else str(k) for k in changed))
+    print(f"wrote {a.out}")
+    if problems:
+        print("READ BACK DIFFERS:")
+        for x in problems:
+            print(f"  {x}")
+        return 1
+    print("read back: every pair, DP class and rule as planned")
     return 0
 
 
@@ -170,7 +241,15 @@ def main(argv=None) -> int:
                    help="ignore a pair's geometry on a layer with less coupled run than this, mm (default 2)")
     s.add_argument("--layers-from", metavar="PCBDOC",
                    help="name OnLayer scopes after this imported PcbDoc's copper layers (matched by stack order)")
+    s.add_argument("--dp-class", action="append", metavar="NAME=REGEX",
+                   help="a DP class for pairs whose name matches REGEX, tried before the built-in ones (repeatable)")
     s.set_defaults(fn=cmd_rules)
+
+    s = sub.add_parser("pairs", help="diff-pair plan -> pair objects, DP classes, DiffPairsRouting rules in a PcbDoc")
+    s.add_argument("board", help="the imported .PcbDoc (read only)")
+    s.add_argument("diffpairs", help=".diffpairs.toml from `rules`")
+    s.add_argument("out", help="the .PcbDoc to write")
+    s.set_defaults(fn=cmd_pairs)
 
     s = sub.add_parser("check-layers", help="where each KiCad layer's tracks landed in an imported PcbDoc")
     s.add_argument("pcbdoc"); s.add_argument("kicad_pcb")

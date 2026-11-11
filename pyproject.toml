@@ -29,6 +29,12 @@ altium-converter = "altium_converter.cli:main"
 verify = [
     "olefile>=0.47",
 ]
+# `pairs` writes pair objects, DP classes and rules into a PcbDoc through altium_monkey, which must
+# write Classes6 back (the fork's main, >= 1732b02). Checked at run time.
+apply = [
+    "altium-monkey",
+    "olefile>=0.47",
+]
 test = [
     "pytest>=8.0",
     "olefile>=0.47",
@@ -49,3 +55,8 @@ path = "src/py/altium_converter/_version.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv.sources]
+# Local sibling checkout -- this path source is machine-local, so a clone needs
+# altium_monkey checked out alongside this repo (see the workspace LOCATIONS.md).
+altium-monkey = { path = "../altium_monkey", editable = true }

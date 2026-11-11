@@ -17,7 +17,8 @@ Allegro .brd ──kicad-cli import──▶ raw .kicad_pcb ──convert──�
  or a .kicad_pcb)                                             └─ -kicad9.kicad_pcb              (Altium, source fills kept; unverified)
 
 .kicad_pcb ──dump──▶ .board.json.gz (neutral model, mm) ──constraints──▶ .constraints.json + .md
-                                                          └──rules──▶ .rules.toml (altium_drc) + .netclass.toml (altium_netclass)
+                                                          └──rules──▶ .rules.toml (altium_drc) + .diffpairs.toml
+                                                                         └──pairs──▶ pair objects, DP classes, DiffPairsRouting rules in a PcbDoc
 ```
 
 Anything that loads a board through KiCad runs under **KiCad's bundled Python** (that is the only
@@ -62,8 +63,8 @@ uv run altium-converter drc-compare ref.json repour.json
 | **Altium's KiCad reader is KiCad 6-era** — KiCad 10 files import as an empty board | Down-convert to format 20241229 with a numbered net table | `kicad_text.downgrade_to_kicad9` |
 | …and it places items by layer **number**, read the KiCad 6 way; KiCad 9 renumbered | Rewrite the layer table with KiCad 6 numbers | `kicad_text.renumber_layers` |
 | Collinear (sub-µm) arcs: Altium overflows Int32 deriving the centre and abandons the import | Arcs with radius > 1 m become segments | `kicad_text.altium_block` |
-| Line widths in `(stroke (width))` are skipped; everything lands at 0.254 mm | Also write the KiCad 6 sibling `(width W)` | `downgrade_to_kicad9` |
 | Filled circles (silkscreen dots, footprint route keepouts) come in as a polygon of one arc with start == end: the same Int32 overflow (an Allegro 16.x board: 11) | Footprint and graphic polygon outline arcs written as points; every Altium copy is then scanned and **refused** if any arc of any kind is still one Altium cannot hold | `altium_block`, `altium_arc_hazards` |
+| Line widths in `(stroke (width))` are skipped; everything lands at 0.254 mm | Also write the KiCad 6 sibling `(width W)` | `downgrade_to_kicad9` |
 | Netted copper `gr_poly` imports as no-net copper | Rewritten as zones on the same net | `kicad_text.altium_block` |
 
 All text-level fixes edit the s-expression line by line, never through pcbnew, so nothing else moves.
@@ -94,6 +95,8 @@ src/py/altium_converter/
   model.py          the neutral board model + shapely views
   constraints/      diffpairs, widths, vias, clearances, planes, stats, report
   verify.py         check-layers (PcbDoc), drc-compare
+  emit.py           constraints -> master rules TOML, diff-pair plan (.diffpairs.toml), net class TOML
+  pairs_apply.py    diff-pair plan -> a PcbDoc via altium_monkey (the `apply` extra)
   kicad_side/       convert_board.py, dump_board.py  -- run under KiCad's Python
 tests/
 assets/fixtures/    small committed fixtures; assets/Test/ is local and ignored
@@ -107,20 +110,14 @@ uv run --extra verify altium-converter rules out\MYBOARD.constraints.json --laye
 ```
 
 Writes a master rules TOML (the `altium_drc` format: `master lint`, `netscope`, `workingset`, `merge`)
-and a net class TOML (`altium_netclass`). Apply the net classes **first**: the pair rules are scoped to
-them. Both carry the board's full net list (so `master lint` can tell a missing class from an unknown
-one), which means `constraints.json` must come from a build that records `nets` — re-run `constraints`.
-
-A differential pair is routed to a different width/gap per layer, and net classes are the only scope
-handle the sibling tools can create, so the class key is the exact observed geometry:
-`NC_DP_<layer>_W<width mil>_G<gap mil>`, and each rule is scoped
-`InNetClass('<class>') And OnLayer('<layer>')`. A pair using two geometries on two layers sits in two
-classes and each rule reaches only its own layer.
+and a **diff-pair plan** (`.diffpairs.toml`, applied by `pairs` below). The master carries the board's
+full net list (so `master lint` can tell a missing class from an unknown one), which means
+`constraints.json` must come from a build that records `nets` — re-run `constraints`. A net class TOML
+(`altium_netclass`) is written only when there are net classes to apply; the pair scheme makes none.
 
 | Rule | From | Notes |
 |---|---|---|
-| `Width_DP_*`, `DiffPairsRouting_DP_*` | per-pair, per-layer coupled width and gap | min/max = ±`--tol` of observed; geometry with < `--min-coupled` mm of coupled run is ignored |
-| `Width_<layer>`, `Width` | single-ended widths carrying ≥ 2 % of a layer's length | preferred = most common; the catch-all is last |
+| `Width_<layer>`, `Width` | single-ended widths carrying ≥ 2 % of a layer's length | preferred = most common; the catch-all is last. Altium checks pair nets' width against their `DiffPairsRouting` rule, not these |
 | `Clearance_BGA`, `Clearance` | tightest copper-to-copper estimate, BGA fields (`InComponent(...)`) vs open board | holes and pad-to-pad samples under 20 are excluded; one generic gap, not the object matrix |
 | `RoutingVias` | through-hole styles with ≥ 10 vias | blind/buried styles are reported, not emitted |
 | `PlaneClearance` | tightest open-board antipad **from the drill** | |
@@ -133,5 +130,44 @@ names and match **nothing**, silently; the flag maps by stack order. (`altium-dr
 **Not carried:** `PolygonConnect` (the master TOML has no field for connect settings — use the report's
 table) and the per-object-pair clearance matrix. Each run prints what it left out.
 Every value is an estimate of what the router was held to; review before merging.
-⚠️ **Unverified in Altium:** that a `DiffPairsRouting` rule accepts an `InNetClass` scope (it is normally
-scoped to a differential-pair class, which the sibling tools cannot create).
+
+## Differential pairs — `rules` plans them, `pairs` writes them
+
+```powershell
+uv run altium-converter rules out\MYBOARD.constraints.json -d out\ [--dp-class DP_PCIE=^PCIE ...]
+uv run --extra apply altium-converter pairs imported.PcbDoc out\MYBOARD.diffpairs.toml out\MYBOARD-dp.PcbDoc
+```
+
+Pairs are driven the way Altium drives them, so the PCB panel and the Differential Pairs Editor list them:
+
+- **A pair object per measured pair** coupled ≥ `--min-coupled` mm on some layer, named after the nets'
+  stem (`USBSVC-D_P`/`_N` → `USBSVC-D`). Pairs never routed side by side get none (no geometry for a rule);
+  the file lists them under `[[skipped]]`.
+- **DP classes by function**, from the name: `DP_CLOCKS`, `DP_SYSREF_SYNC`, `DP_SERDES_RX`/`TX` (incl. FMC
+  `_M2C`/`_C2M`), `DP_FMC_LA`/`HA`, `DP_MEMORY`, `DP_ETHERNET`, `DP_USB`, `DP_SENSE`, else `DP_OTHER`
+  (`DP_CLASS_PATTERNS`; `--dp-class NAME=REGEX` adds your own, tried first).
+- **One `DiffPairsRouting` rule per class**, scoped `InDifferentialPairClass('<class>')`, holding a width
+  **and** gap for every layer pairs use (±`--tol`, preferred = measured): one rule covers a pair's whole
+  route. A class's members are split into **geometry families** (pairs that agree wherever they share a
+  layer); the rule carries the largest family's geometry, and every other family is also an exception
+  class `<class>_2`, `_3`… whose rule comes first. VCU118: `DP_SERDES_RX` = FMC/QSFP lanes at 6.0/9.0 mil,
+  `DP_SERDES_RX_2` = the 16 PCIe lanes at 7.2/4.8.
+- Max uncoupled length = Altium's 500 mil default; pairs measured above it are listed.
+
+The `.diffpairs.toml` is the reviewable artifact: `[[class]] members` is the membership (edit it to
+regroup), `[layers]` maps the source's copper layers to the rule's keys by stack order (`TOPLAYER`,
+`MIDLAYERn` = `In<n>.Cu`, `BOTTOMLAYER`), and `pairs` checks the file before touching a board.
+
+`pairs` needs **altium_monkey with the `Classes6` serializer** (the fork's `main` ≥ `1732b02`): older ones
+pass `Classes6` through and the DP classes vanish on save, so it refuses up front. The `apply` extra takes
+monkey from `..\altium_monkey`; to use another checkout,
+`uv run --with-editable ..\altium_monkey-<branch> --with olefile altium-converter pairs …`. It writes a
+new board (never the input), changing only `DifferentialPairs6`, `Classes6` and `Rules6`: the new rules
+are copies of the board's own scope-`All` `DiffPairsRouting` (every key Altium writes), ahead of it.
+Net classes named `NC_DP_*` and the rules scoped by them — this tool's earlier per-layer scheme — are
+removed. It then re-reads the saved board and compares every pair, class and rule with the plan.
+
+Altium checks the gap **inside** a pair with Clearance (the rule's gaps steer the router): `pairs` prints
+the board's `All|All` clearance against the smallest pair gap, and `rules` notes pairs tighter than its
+own generic Clearance. ⚠️ **Unverified in Altium** (2026-10-12): the per-layer gap keys being read when
+they equal the globals (Altium writes them sparsely); DRC on the pairs.
