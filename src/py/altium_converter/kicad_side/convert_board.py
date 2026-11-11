@@ -242,7 +242,10 @@ def main(brd, out_dir, name):
         for layer, touch in plan["ambiguous"]:
             f.write(f"  ambiguous netless fill on {layer}: touches {touch}\n")
         f.write(f"\nAltium copies (-kicad9*) only: {fixed['arcs straightened']} near-straight arcs "
-                f"made straight (radius > {MAX_ARC_RADIUS_MM} mm); {fixed['copper polygons zoned']} "
+                f"made straight (radius > {MAX_ARC_RADIUS_MM} mm); "
+                f"{fixed['footprint outline arcs written as points']} footprint and "
+                f"{fixed['graphic polygon arcs written as points']} graphic polygon outline arcs written as points; "
+                f"{fixed['copper polygons zoned']} "
                 f"netted copper polygons made zones; {fixed['empty netless zones dropped']} empty "
                 f"netless zones dropped.\n")
     print(f"restored {restored} refdes; kept {len(after)}/{len(before)} layers, "

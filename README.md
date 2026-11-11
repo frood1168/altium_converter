@@ -63,6 +63,7 @@ uv run altium-converter drc-compare ref.json repour.json
 | …and it places items by layer **number**, read the KiCad 6 way; KiCad 9 renumbered | Rewrite the layer table with KiCad 6 numbers | `kicad_text.renumber_layers` |
 | Collinear (sub-µm) arcs: Altium overflows Int32 deriving the centre and abandons the import | Arcs with radius > 1 m become segments | `kicad_text.altium_block` |
 | Line widths in `(stroke (width))` are skipped; everything lands at 0.254 mm | Also write the KiCad 6 sibling `(width W)` | `downgrade_to_kicad9` |
+| Filled circles (silkscreen dots, footprint route keepouts) come in as a polygon of one arc with start == end: the same Int32 overflow (an Allegro 16.x board: 11) | Footprint and graphic polygon outline arcs written as points; every Altium copy is then scanned and **refused** if any arc of any kind is still one Altium cannot hold | `altium_block`, `altium_arc_hazards` |
 | Netted copper `gr_poly` imports as no-net copper | Rewritten as zones on the same net | `kicad_text.altium_block` |
 
 All text-level fixes edit the s-expression line by line, never through pcbnew, so nothing else moves.

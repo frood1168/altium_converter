@@ -344,3 +344,65 @@ def test_rule_area_that_forbids_nothing_is_dropped():
     assert counts["unrestricted rule areas dropped"] == 1
     fence = [l.replace("(tracks allowed)", "(tracks not_allowed)") for l in block]
     assert kt.altium_block(list(fence), collections.Counter(), NO_PLAN) == fence
+
+
+# ---- arcs Altium cannot take (Int32 overflow empties the whole import) ------------------------------
+
+def _footprint(*body):
+    return [f'{T}(footprint ""', f'{T}{T}(uuid "fp-c")', *body, f"{T})"]
+
+
+# kicad-cli writes Allegro's filled circles (silkscreen dots, circular route keepouts) as a polygon of one arc
+# that starts and ends at the same point; Altium derives a centre from start/mid/end and divides by zero
+FULL_CIRCLE_PTS = [f"{T}{T}{T}(pts", f"{T}{T}{T}{T}(arc", f"{T}{T}{T}{T}{T}(start 1 0)", f"{T}{T}{T}{T}{T}(mid -1 0)",
+                   f"{T}{T}{T}{T}{T}(end 1 0)", f"{T}{T}{T}{T})", f"{T}{T}{T})"]
+
+
+def test_footprint_full_circle_polygon_becomes_points():
+    block = _footprint(f"{T}{T}(fp_poly", *FULL_CIRCLE_PTS, f'{T}{T}{T}(layer "B.SilkS")', f"{T}{T})",
+                       f"{T}{T}(fp_arc", f"{T}{T}{T}(start 0 0)", f"{T}{T}{T}(mid 1 1)", f"{T}{T}{T}(end 2 0)", f"{T}{T})")
+    counts = collections.Counter()
+    out = kt.altium_block(block, counts, NO_PLAN)
+    assert counts["footprint outline arcs written as points"] == 1
+    assert not any(l.strip().startswith("(arc") for l in out)
+    assert len(_pts(out)) > 16 and _area(_pts(out)) == pytest.approx(math.pi, abs=kt.ARC_SAGITTA_MM * 2 * math.pi)
+    assert f"{T}{T}(fp_arc" in out                                      # a footprint's own arcs are left alone
+
+
+def test_outline_points_are_not_deduplicated_across_polygons():
+    # the second polygon starts where the first ends: it must still get that vertex
+    block = _footprint(f"{T}{T}(fp_poly", f"{T}{T}{T}(pts", f"{T}{T}{T}{T}(xy 0 0) (xy 2 0)", f"{T}{T}{T})", f"{T}{T})",
+                       f"{T}{T}(fp_poly", f"{T}{T}{T}(pts", f"{T}{T}{T}{T}(arc", f"{T}{T}{T}{T}{T}(start 2 0)",
+                       f"{T}{T}{T}{T}{T}(mid 3 1)", f"{T}{T}{T}{T}{T}(end 2 2)", f"{T}{T}{T}{T})", f"{T}{T}{T})", f"{T}{T})")
+    out = kt.altium_block(block, collections.Counter(), NO_PLAN)
+    second = out[out.index(f"{T}{T}(fp_poly", 3):]
+    assert _pts(second)[0] == (2.0, 0.0)
+
+
+def test_non_copper_gr_poly_arcs_become_points_and_stay_graphics():
+    block = [f"{T}(gr_poly", *[l[1:] for l in FULL_CIRCLE_PTS], f'{T}{T}(layer "F.SilkS")', f'{T}{T}(uuid "s")', f"{T})"]
+    counts = collections.Counter()
+    out = kt.altium_block(block, counts, NO_PLAN)
+    assert out[0] == f"{T}(gr_poly" and counts["graphic polygon arcs written as points"] == 1
+    assert not any(l.strip().startswith("(arc") for l in out) and len(_pts(out)) > 16
+
+
+def test_downgrade_writes_footprint_circles_as_points(tmp_path):
+    lines = V10.split("\n")
+    i = lines.index(f"{T}(gr_line")
+    src = tmp_path / "c.kicad_pcb"
+    fp = _footprint(f"{T}{T}(fp_poly", *FULL_CIRCLE_PTS, f'{T}{T}{T}(layer "B.SilkS")', f"{T}{T})")
+    src.write_text("\n".join(lines[:i] + fp + lines[i:]), encoding="utf-8", newline="\n")
+    assert [h[1] for h in kt.altium_arc_hazards(src)] == ["arc", "arc"]   # the circle and the collinear track arc
+    out = tmp_path / "o.kicad_pcb"
+    _, counts = kt.downgrade_to_kicad9(str(src), str(out), PLAN)
+    assert counts["footprint outline arcs written as points"] == 1 and counts["arcs straightened"] == 1
+    assert kt.altium_arc_hazards(out) == []
+
+
+def test_downgrade_refuses_a_copy_altium_cannot_import(board, tmp_path):
+    # no transform straightens a gr_arc, so the guard has to catch it before Altium does
+    gr_arc = [f"{T}(gr_arc", f"{T}{T}(start 0 0)", f"{T}{T}(mid 1 0)", f"{T}{T}(end 2 0)", f'{T}{T}(layer "F.SilkS")', f"{T})"]
+    board.write_text(V10.replace(f"{T}(via\n", "\n".join(gr_arc + [f"{T}(via", ""]), 1), encoding="utf-8", newline="\n")
+    with pytest.raises(RuntimeError, match="Int32"):
+        kt.downgrade_to_kicad9(str(board), str(tmp_path / "o.kicad_pcb"), PLAN)

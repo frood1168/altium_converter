@@ -175,10 +175,12 @@ def linearize_outline_arcs(lines):
     """Replace each (arc (start)(mid)(end)) in an outline's pts with (xy) points; return (lines, arcs replaced).
 
     Arcs may span several lines (KiCad 10 writes start/mid/end on their own lines). A point equal to the one just
-    written (consecutive arcs share ends) is not repeated."""
+    written (consecutive arcs share ends) is not repeated, within one (pts list: a block may hold several outlines."""
     out, arcs, last, k = [], 0, None, 0
     while k < len(lines):
         line = lines[k]
+        if line.strip().startswith("(pts"):
+            last = None
         if line.strip().startswith("(arc"):
             indent = line[:len(line) - len(line.lstrip())]
             buf, depth = [line], line.count("(") - line.count(")")
@@ -225,6 +227,10 @@ def altium_block(block, counts, plan):
     - Copper zone pad connection: KiCad's default (thermal relief) -> solid. kicad-cli writes Allegro's dynamic
       shapes with KiCad's thermal defaults (0.5 mm gap and spokes), which Altium imports as Relief connects that
       leave pads in a bare ring between fine-pitch pins; Allegro's fill covers those pads (J6 pins 9/10: 99 %/84 %).
+    - Footprint and non-copper gr_poly outline arcs -> points. kicad-cli writes Allegro's filled circles (silkscreen
+      dots, circular route keepouts in a footprint) as a polygon whose one arc starts and ends at the same point.
+      Altium's centre-from-three-points then divides by zero and the import dies on the Int32 overflow like a
+      collinear arc does (an Allegro 16.x board, 2026-11-06: 11 of them).
     """
     head = block[0].strip()
     fields = [l.strip() for l in block]
@@ -269,24 +275,33 @@ def altium_block(block, counts, plan):
         if arc_radius_mm(pts["start"], pts["mid"], pts["end"]) > MAX_ARC_RADIUS_MM:
             counts["arcs straightened"] += 1
             return ["\t(segment"] + [l for l in block[1:] if not l.strip().startswith("(mid ")]
+    elif head.startswith("(footprint"):
+        out, arcs = linearize_outline_arcs(block)
+        if arcs:
+            counts["footprint outline arcs written as points"] += arcs
+        return out
     elif head == "(gr_poly":
         layer = next((f for f in fields if f.startswith("(layer ")), "")
         net = next((f for f in fields if f.startswith("(net ")), '(net "")')
-        if COPPER.match(layer) and net != '(net "")':
-            i = fields.index("(pts")
-            j = next(k for k in range(i + 1, len(block)) if block[k] == "\t\t)")
-            counts["copper polygons zoned"] += 1
-            pts, arcs = linearize_outline_arcs(block[i:j + 1])
+        if not (COPPER.match(layer) and net != '(net "")'):
+            out, arcs = linearize_outline_arcs(block)
             if arcs:
-                counts["outline arcs written as points"] += arcs
-                counts["zones with outline arcs"] += 1
-            return (["\t(zone", f"\t\t{net}", f"\t\t{layer}", f"\t\t{uuid_line}",
-                     f"\t\t(priority {plan['priority'][uuid]})", "\t\t(hatch edge 0.5)",
-                     "\t\t(connect_pads yes", "\t\t\t(clearance 0)", "\t\t)", f"\t\t(min_thickness {ALTIUM_MIN_THICKNESS_MM:g})",
-                     "\t\t(fill", "\t\t\t(thermal_gap 0.5)", "\t\t\t(thermal_bridge_width 0.5)", "\t\t)",
-                     "\t\t(polygon"]
-                    + ["\t" + l for l in pts]
-                    + ["\t\t)", "\t)"])
+                counts["graphic polygon arcs written as points"] += arcs
+            return out
+        i = fields.index("(pts")
+        j = next(k for k in range(i + 1, len(block)) if block[k] == "\t\t)")
+        counts["copper polygons zoned"] += 1
+        pts, arcs = linearize_outline_arcs(block[i:j + 1])
+        if arcs:
+            counts["outline arcs written as points"] += arcs
+            counts["zones with outline arcs"] += 1
+        return (["\t(zone", f"\t\t{net}", f"\t\t{layer}", f"\t\t{uuid_line}",
+                 f"\t\t(priority {plan['priority'][uuid]})", "\t\t(hatch edge 0.5)",
+                 "\t\t(connect_pads yes", "\t\t\t(clearance 0)", "\t\t)", f"\t\t(min_thickness {ALTIUM_MIN_THICKNESS_MM:g})",
+                 "\t\t(fill", "\t\t\t(thermal_gap 0.5)", "\t\t\t(thermal_bridge_width 0.5)", "\t\t)",
+                 "\t\t(polygon"]
+                + ["\t" + l for l in pts]
+                + ["\t\t)", "\t)"])
     return block
 
 
@@ -394,7 +409,8 @@ def downgrade_to_kicad9(src, dst, plan, keep_fills=True):
     counts = collections.Counter()
 
     def source_lines(f):
-        """The file's lines: layer table renumbered, top-level arc / gr_poly blocks run through altium_block."""
+        """The file's lines: layer table renumbered, top-level arc / gr_poly / zone / footprint blocks run through
+        altium_block."""
         block, layer_rows, zones = None, None, []
         for line in f:
             body = line.rstrip("\n")
@@ -408,7 +424,7 @@ def downgrade_to_kicad9(src, dst, plan, keep_fills=True):
             elif body == "\t(layers":
                 layer_rows = []
                 yield body
-            elif block is None and body in ("\t(arc", "\t(gr_poly", "\t(zone"):
+            elif block is None and (body in ("\t(arc", "\t(gr_poly", "\t(zone") or body.startswith("\t(footprint ")):
                 block = [body]
             elif block is not None:
                 block.append(body)
@@ -489,6 +505,30 @@ def downgrade_to_kicad9(src, dst, plan, keep_fills=True):
                 in_setup = False
                 for n, code in codes.items():
                     out.write(f'\t(net {code} "{n}")\n')
+    bad = altium_arc_hazards(dst)
+    if bad:
+        first = "; ".join(f"line {ln} {kind} start {a} mid {b} end {c}" for ln, kind, a, b, c in bad[:5])
+        raise RuntimeError(f"{dst}: {len(bad)} arc(s) Altium cannot import (its centre from start/mid/end "
+                           f"overflows Int32 and the whole import comes out empty): {first}")
     return len(codes), counts
+
+
+_ANY_ARC = re.compile(rf"\((gr_arc|fp_arc|arc)\s+\(start\s+{_N}\s+{_N}\)\s+\(mid\s+{_N}\s+{_N}\)\s+\(end\s+{_N}\s+{_N}\)")
+
+
+def altium_arc_hazards(path):
+    """Every three-point arc in a file -- track, graphic, footprint, or inside an outline -- whose centre Altium
+    cannot hold: collinear points or start == end. One is enough to empty the whole import, so an Altium copy is
+    checked as written rather than trusting each transform to have caught its own kind.
+    Returns [(line, kind, start, mid, end), ...]."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    out = []
+    for m in _ANY_ARC.finditer(text):
+        v = [float(g) for g in m.groups()[1:]]
+        a, b, c = (v[0], v[1]), (v[2], v[3]), (v[4], v[5])
+        if arc_radius_mm(a, b, c) > MAX_ARC_RADIUS_MM:
+            out.append((text.count("\n", 0, m.start()) + 1, m.group(1), a, b, c))
+    return out
 
 
