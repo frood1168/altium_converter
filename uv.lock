@@ -39,12 +39,17 @@ provides-extras = ["apply", "test", "verify"]
 name = "altium-monkey"
 source = { editable = "../altium_monkey" }
 dependencies = [
+    { name = "fonttools" },
     { name = "freetype-py" },
     { name = "jsonschema-rs" },
     { name = "lxml" },
     { name = "lz4" },
     { name = "msgspec" },
+    { name = "numpy" },
     { name = "pillow" },
+    { name = "rfc8785" },
+    { name = "shapely" },
+    { name = "skia-python" },
     { name = "uharfbuzz" },
     { name = "wn-geometer" },
 ]
@@ -54,18 +59,23 @@ requires-dist = [
     { name = "build", marker = "extra == 'release'", specifier = ">=1.2" },
     { name = "cadquery", marker = "extra == 'examples'" },
     { name = "casadi", marker = "python_full_version >= '3.14' and sys_platform == 'win32' and extra == 'examples'", specifier = "<3.8" },
+    { name = "fonttools", specifier = ">=4.63.0" },
     { name = "freetype-py" },
     { name = "jsonschema", marker = "extra == 'test'", specifier = ">=4.20" },
     { name = "jsonschema-rs", specifier = ">=0.48.1,<0.49" },
     { name = "lxml", specifier = "==6.0.2" },
     { name = "lz4", specifier = ">=4.4.5" },
     { name = "msgspec", specifier = "==0.21.1" },
+    { name = "numpy" },
     { name = "pillow", specifier = "==12.3.0" },
     { name = "pytest", marker = "extra == 'release'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+    { name = "rfc8785", specifier = "==0.1.4" },
+    { name = "shapely", specifier = "==2.1.2" },
+    { name = "skia-python", specifier = "==144.0.post2" },
     { name = "twine", marker = "extra == 'release'", specifier = ">=5.0" },
     { name = "uharfbuzz" },
-    { name = "wn-geometer", specifier = "==2026.9.19" },
+    { name = "wn-geometer", specifier = "==2026.12.4" },
 ]
 provides-extras = ["examples", "release", "test"]
 
@@ -76,6 +86,24 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
+]
+
+[[package]]
+name = "fonttools"
+version = "4.69.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/06/7a/83dd380d74b56a57c3eafce90265035d8727469d05ca4d2942d14367a6c7/fonttools-4.69.1.tar.gz", hash = "sha256:d09a2ea8ed4c71ac52e789ba9313da3e26cee3f812400d7e8a8b3a38d0f98dfe", size = 3958958, upload-time = "2026-11-25T17:04:21.285Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/34/4c/9cb1be468c036994a719e5c42cb31c0fdc452c99051a3c4e3ce9a23948f8/fonttools-4.69.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:42d8b7c35023553e4adeaab89266fbcf47871675bea53111c93c030e733c3160", size = 3755790, upload-time = "2026-11-25T17:02:31.286Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/96/0a894f670237772d17d09a7584b2dc31befd15d134af177b0ea025a9184c/fonttools-4.69.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:ddd3fe4dbcfad028944eabf123fa848780180bd5c52381a7b448edbe2d98062e", size = 3094053, upload-time = "2026-11-25T17:02:33.391Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/f9/b6c12bc0f666a8c87bafc57c2213e76179a14578e5845e039a7b38e05b8c/fonttools-4.69.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1a5db60afd86a933a755e62bef2dcdd2156ea0d7b5c501ecfaf1fbf29d733b4a", size = 6800900, upload-time = "2026-11-25T17:02:35.607Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/5e/f81d7eb69048a5216b28b32f24c85f4ec6d3502cef7e2ebcb968b6a8e1fb/fonttools-4.69.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b5d90b9fac1989a85661c3e4b2a9d482f98b62b7fdc817178f117a26e7329118", size = 6740113, upload-time = "2026-11-25T17:02:37.708Z" },
+    { url = "https://files.pythonhosted.org/packages/39/09/15b4b649983519b04ed60d7941342d0e6000c3e480f11fca6503b6cc80fb/fonttools-4.69.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:168b7389527bae9c585277270714a5c733d8b1905287ab686672351379cee2a0", size = 6712560, upload-time = "2026-11-25T17:02:39.485Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/60/5ab23ba66101d4afd5861b75d894183eeb309902a141190c6a22c3db85e1/fonttools-4.69.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:41130f24b457d09faaa038cb770956146ebef8040b05c17914c97ba0e864be0c", size = 6921767, upload-time = "2026-11-25T17:02:41.273Z" },
+    { url = "https://files.pythonhosted.org/packages/75/10/251781c9e490b34bcf03fe26b01e88d39c0c424c6c86672c72b52b146f7d/fonttools-4.69.1-cp312-cp312-win32.whl", hash = "sha256:ad1a471e2bf87980df95671fdf299a2d31aa8a61a44b2e8b577d062de3cd412e", size = 2893390, upload-time = "2026-11-25T17:02:43.217Z" },
+    { url = "https://files.pythonhosted.org/packages/37/a4/c64ac8a6259a43b00e1690898d25df897cc6ccdd61b3336c49048ed7e5bc/fonttools-4.69.1-cp312-cp312-win_amd64.whl", hash = "sha256:fc373eed76df520e33cdc37709f0e86c2b519a54faa0e84e7d9f772ce88d063a", size = 2969315, upload-time = "2026-11-25T17:02:45.826Z" },
+    { url = "https://files.pythonhosted.org/packages/37/42/7d41bff435615b5e930896913ffd026b78898cf8294985e13a6122539f76/fonttools-4.69.1-cp312-cp312-win_arm64.whl", hash = "sha256:56dae8593a36baead9c3aedf8e4f06a3f0a508dfe12eeaeca47bd4f1fa26e1ba", size = 2923284, upload-time = "2026-11-25T17:02:47.454Z" },
+    { url = "https://files.pythonhosted.org/packages/43/ef/3575cacafe63d7d78b639e815bb3637cd0a66c6365efc5aed636a92cdb12/fonttools-4.69.1-py3-none-any.whl", hash = "sha256:20e9dfac71694d9eeae48bb53c877bdf43b914794d69a769940728a1929cc835", size = 1301769, upload-time = "2026-11-25T17:04:19.256Z" },
 ]
 
 [[package]]
@@ -240,6 +268,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pybind11"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/f3/95b0f40b31df41dbfe6bb0857419c9442c15839cbac4796f1c26ae0b6081/pybind11-3.1.0.tar.gz", hash = "sha256:a1cc06b524ab3edca51f8ad3895f9c4fa20b8b19283173dff4ae781449dc9639", size = 603746, upload-time = "2026-08-06T23:33:00.675Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/33/fd/8762f7ee3e4e4be6d1d846cffb4916dd9bb02b2f800d3603718a0efe494c/pybind11-3.1.0-py3-none-any.whl", hash = "sha256:b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0", size = 319402, upload-time = "2026-08-06T23:32:59.047Z" },
+]
+
+[[package]]
 name = "pygments"
 version = "2.21.0"
 source = { registry = "https://pypi.org/simple" }
@@ -265,6 +302,15 @@ wheels = [
 ]
 
 [[package]]
+name = "rfc8785"
+version = "0.1.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/2f/fa1d2e740c490191b572d33dbca5daa180cb423c24396b856f5886371d8b/rfc8785-0.1.4.tar.gz", hash = "sha256:e545841329fe0eee4f6a3b44e7034343100c12b4ec566dc06ca9735681deb4da", size = 14321, upload-time = "2024-09-27T16:33:31.206Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/78/119878110660b2ad709888c8a1614fce7e2fab39080ab960656dc8605bf6/rfc8785-0.1.4-py3-none-any.whl", hash = "sha256:520d690b448ecf0703691c76e1a34a24ddcd4fc5bc41d589cb7c58ec651bcd48", size = 9240, upload-time = "2024-09-27T16:33:29.683Z" },
+]
+
+[[package]]
 name = "shapely"
 version = "2.1.2"
 source = { registry = "https://pypi.org/simple" }
@@ -281,6 +327,23 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/a0/704c7292f7014c7e74ec84eddb7b109e1fbae74a16deae9c1504b1d15565/shapely-2.1.2-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:980c777c612514c0cf99bc8a9de6d286f5e186dcaf9091252fcd444e5638193d", size = 4152714, upload-time = "2025-09-24T13:50:39.9Z" },
     { url = "https://files.pythonhosted.org/packages/53/46/319c9dc788884ad0785242543cdffac0e6530e4d0deb6c4862bc4143dcf3/shapely-2.1.2-cp312-cp312-win32.whl", hash = "sha256:9111274b88e4d7b54a95218e243282709b330ef52b7b86bc6aaf4f805306f454", size = 1542745, upload-time = "2025-09-24T13:50:41.414Z" },
     { url = "https://files.pythonhosted.org/packages/ec/bf/cb6c1c505cb31e818e900b9312d514f381fbfa5c4363edfce0fcc4f8c1a4/shapely-2.1.2-cp312-cp312-win_amd64.whl", hash = "sha256:743044b4cfb34f9a67205cee9279feaf60ba7d02e69febc2afc609047cb49179", size = 1722861, upload-time = "2025-09-24T13:50:43.35Z" },
+]
+
+[[package]]
+name = "skia-python"
+version = "144.0.post2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pybind11" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/64/e8/3e8316416a302d38a5e95560383c5a1769f59f943b3685fdceb4ab42445a/skia_python-144.0.post2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:d8bf9a203448a98324c108bbbfa3a9f94ff8514212ae832a81d2b60a5a7dbbfe", size = 12090279, upload-time = "2026-03-19T22:21:20.216Z" },
+    { url = "https://files.pythonhosted.org/packages/75/76/b434c18948051ce4a71760115bbdfe81ebba690834fcd830a9e14c9955af/skia_python-144.0.post2-cp312-cp312-macosx_11_0_x86_64.whl", hash = "sha256:a4df01d2fc7733748f81acf2d0ace313f6b400d92e5e599d7eb2386a205c501c", size = 12196828, upload-time = "2026-03-19T22:21:22.472Z" },
+    { url = "https://files.pythonhosted.org/packages/14/fa/f60ace54c44ce622a3727df2df5a3a16a07046daa74e2a52bc8bb6755ab5/skia_python-144.0.post2-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:2dc7a62b4e7f9e03c77ac7daefaa96184e505038a99a7461499519642a5297fa", size = 13925370, upload-time = "2026-03-19T22:21:24.722Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/d0/c223526c203fbebcf401c7ddff3736aa03223c22d140671ddb535805d382/skia_python-144.0.post2-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:970404599aa6f6dc19e2ae36ab0a0aabdf14410d1e1974f5deabae9fc9c1b193", size = 14388831, upload-time = "2026-03-19T22:21:26.952Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/e9/fdd00636f4efc89b4daa28a7e7a2e2d52fc4e6e1b1f93c790eaceeb94b81/skia_python-144.0.post2-cp312-cp312-win_amd64.whl", hash = "sha256:2268d85e19dd22181fb780cfc59bfe1df33c9cad9ba0df4bf15ff8ee8b6430e5", size = 10883210, upload-time = "2026-03-19T22:21:29.286Z" },
+    { url = "https://files.pythonhosted.org/packages/da/35/78c97fcba0bfc0cfcb078baaed416780ce8fe45132ebb279903d3025c490/skia_python-144.0.post2-cp312-cp312-win_arm64.whl", hash = "sha256:b3cd83eab87def5475a46a19c130f595f69877bedc291fcc84db2af562480782", size = 10470024, upload-time = "2026-03-19T22:21:31.417Z" },
 ]
 
 [[package]]
@@ -307,11 +370,11 @@ wheels = [
 
 [[package]]
 name = "wn-geometer"
-version = "2026.9.19"
+version = "2026.12.4"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ce/f0/7400dedab20851ed54b388bee070eebd9f1f2568933b33c518cd3826339b/wn_geometer-2026.9.19-py3-none-macosx_11_0_arm64.whl", hash = "sha256:f0b066bc4d54b97d6c2a34db2e93acc109709de4713c00291bb147d763552595", size = 12501238, upload-time = "2026-09-20T02:06:24.923Z" },
-    { url = "https://files.pythonhosted.org/packages/79/bf/4930ea08ca81b3ad8a66a9b55df6c7d7a65ecc787c667bd4634f4cbda6fd/wn_geometer-2026.9.19-py3-none-manylinux_2_35_aarch64.whl", hash = "sha256:2acb86a3017461830305b1783f940d7361707c3d6657a301d2f3c5b244d6319c", size = 15839443, upload-time = "2026-09-20T02:06:27.628Z" },
-    { url = "https://files.pythonhosted.org/packages/3f/79/441cfdeef1bfef3bd8a0f88e864d7c020a81ad180cbaa81b09e280875081/wn_geometer-2026.9.19-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:7546b6dda04ec9390eea71b3698bb132c9c2f221da78c6f9687ea19fddffc405", size = 16686196, upload-time = "2026-09-20T02:06:29.72Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/24/3cf6fa8114c03f5a415f9b6fffaed27e8a4288014579a59cc52893e57dbc/wn_geometer-2026.9.19-py3-none-win_amd64.whl", hash = "sha256:c6746e22252a81028b8231f6d0f2b60f1ed6f5fe6c2aaa8cb23c40003b53ca43", size = 8762722, upload-time = "2026-09-20T02:06:31.919Z" },
+    { url = "https://files.pythonhosted.org/packages/68/ed/aa099ddee0208c6ed0a51706a360f2d3460d8988e355dd53058b9d26abaa/wn_geometer-2026.12.4-py3-none-macosx_11_0_arm64.whl", hash = "sha256:2cc109a680bb46466694ef900d7c1f4887c118902de9ac54ebe272f2b7d63a4b", size = 11503992, upload-time = "2026-12-03T19:34:30.972Z" },
+    { url = "https://files.pythonhosted.org/packages/38/f7/fb1f42b7d749e33b4f043102088a3108f46631276752d4c658df18fd1547/wn_geometer-2026.12.4-py3-none-manylinux_2_35_aarch64.whl", hash = "sha256:38831c9c7a59bf9071443ef0b869586e34f63bf9e8756eb1e8df69dcdf0e22e2", size = 14711123, upload-time = "2026-12-03T19:34:33.124Z" },
+    { url = "https://files.pythonhosted.org/packages/54/52/87a271920c0413c8fb26ca77e669a76fb2c46c753a28ab276335dcf2d4c9/wn_geometer-2026.12.4-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:bbd211b4a1a2e07bfb484120382b7a5eabf2f1b932582573f5655842b9363f32", size = 15444259, upload-time = "2026-12-03T19:34:36.181Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/a2/27dcd2ff21b0fa546f6db5418b39bf5fd6e559a2c1d34c1e7305f8d4b2d2/wn_geometer-2026.12.4-py3-none-win_amd64.whl", hash = "sha256:f9207bd6c113b007ca517c9d59b3ff92bf0db8f3ff642012595139a3227974da", size = 8122233, upload-time = "2026-12-03T19:34:38.486Z" },
 ]
